@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+data
+logs
+bin
+dist
+gosonic
+config.json
+*.local.json
+*.log
+.env
+.env.*
+.DS_Store
+README*.md
+docker-compose*.yml

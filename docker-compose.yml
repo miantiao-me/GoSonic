@@ -1,0 +1,25 @@
+services:
+  gosonic:
+    image: ghcr.io/miantiao-me/gosonic:latest
+    # Uncomment to build from local source instead of pulling the pre-built image:
+    # build: .
+    container_name: gosonic
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    environment:
+      GOSONIC_ADDR: ":4533"
+      GOSONIC_DATA_DIR: "/data"
+      GOSONIC_USER: "admin"
+      GOSONIC_PASSWORD: "change-me-please"
+      GOSONIC_LANG: "en"
+      GOSONIC_QUALITY: "lossless"
+      # Optional: Outbound proxy for plugins, audio streams, covers, and GitHub installs.
+      # HTTP_PROXY: "http://host.docker.internal:7890"
+      # HTTPS_PROXY: "http://host.docker.internal:7890"
+      # ALL_PROXY: "socks5://host.docker.internal:7890"
+      # NO_PROXY: "localhost,127.0.0.1"
+      # Optional: GitHub personal access token to raise API rate limits for plugin installs/updates.
+      # GITHUB_TOKEN: ""
+    volumes:
+      - ./data:/data

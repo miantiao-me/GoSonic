@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoSonic</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎵</text></svg>">
+  <link rel="stylesheet" href="/assets/pico.min.css">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body x-data="gosonic" @keydown.escape.window="closeInstall()">
+  <header class="container">
+    <nav>
+      <ul>
+        <li><strong>GoSonic</strong></li>
+      </ul>
+      <ul>
+        <li><a href="#sources" @click.prevent="setView('sources')" :aria-current="view === 'sources' ? 'page' : null">Sources</a></li>
+        <li><a href="#logs" @click.prevent="setView('logs')" :aria-current="view === 'logs' ? 'page' : null">Logs</a></li>
+        <li><button type="button" class="compact" @click="openInstall()">+ Add Plugin</button></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main class="container" x-cloak>
+    <!-- Sources view -->
+    <section x-show="view === 'sources'">
+      <div class="status-bar">
+        <div class="cluster">
+          <small>Subsonic:</small>
+          <code x-text="subsonicURL"></code>
+          <button type="button" class="outline secondary compact" @click="copyEndpoint()" x-text="copied ? 'Copied' : 'Copy'"></button>
+        </div>
+        <div class="cluster" x-show="info">
+          <small x-show="info?.ffmpegAvailable">FFmpeg Ready</small>
+          <small x-show="info && !info.ffmpegAvailable"><mark>FFmpeg Missing</mark></small>
+          <small x-show="info?.proxy" x-text="`· Proxy ${info?.proxy || ''}`"></small>
+          <small x-show="info?.catalog?.tracks" x-text="`· ${info?.catalog?.tracks || 0} tracks / ${info?.catalog?.albums || 0} albums`"></small>
+          <a href="#" class="secondary" @click.prevent="scan()" :aria-busy="scanning">Rescan</a>
+        </div>
+      </div>
+
+      <!-- Empty state -->
+      <article class="empty-state" x-show="!plugins.length">
+        <h3>No music sources yet</h3>
+        <p>Install a <a href="https://music.egoist.dev/plugins" target="_blank" rel="noreferrer">MyGo Music plugin</a> from GitHub or mount plugin folders into <code>/data/plugins</code>.</p>
+        <button type="button" @click="openInstall()">+ Add Your First Plugin</button>
+      </article>
+
+      <!-- Plugin cards -->
+      <template x-for="p in plugins" :key="p.id">
+        <article>
+          <header class="cluster between">
+            <div class="cluster">
+              <strong x-text="p.name"></strong>
+              <small x-text="pluginSubtitle(p)"></small>
+            </div>
+            <label class="switch-label" :title="p.enabled ? 'Disable source' : 'Enable source'">
+              <input type="checkbox" role="switch" :checked="p.enabled" @change="toggleEnable(p)">
+            </label>
+          </header>
+
+          <!-- Process permission warning when unapproved -->
+          <blockquote class="callout warn" x-show="(p.permissions.process || []).length && !p.granted">
+            <div class="cluster between">
+              <small>Requests external program access: <code x-text="(p.permissions.process || []).join(', ')"></code></small>
+              <button type="button" class="outline compact" @click="toggleGrant(p)">Allow</button>
+            </div>
+          </blockquote>
+
+          <!-- Primary action: Account & Sign-in -->
+          <div class="cluster between" x-show="p.exports.includes('signIn')">
+            <small x-text="accountSummary(p.id)"></small>
+            <div class="cluster">
+              <button type="button" class="compact" :class="ui[p.id]?.account?.account ? 'outline secondary' : ''" @click="startLogin(p)"
+                      x-text="ui[p.id]?.account?.account ? 'Re-authenticate' : 'Sign In'"></button>
+              <button type="button" class="outline secondary compact" x-show="ui[p.id]?.account?.account" @click="logout(p)">Sign Out</button>
+            </div>
+          </div>
+
+          <!-- Active login flow -->
+          <template x-if="ui[p.id]?.login && ui[p.id].login.phase !== 'idle' && ui[p.id].login.phase !== 'canceled'">
+            <blockquote class="callout" :class="{ err: ui[p.id].login.phase === 'failed', ok: ui[p.id].login.phase === 'succeeded' }">
+              <span x-show="ui[p.id].login.phase === 'failed'" x-text="`Sign-in failed: ${ui[p.id].login.error || ''}`"></span>
+              <span x-show="ui[p.id].login.phase === 'succeeded'">Signed in as <strong x-text="ui[p.id].login.account?.name || ''"></strong></span>
+
+              <div class="cluster between" x-show="ui[p.id].login.active">
+                <span x-text="ui[p.id].login.promptText || 'Sign-in in progress...'"></span>
+                <button type="button" class="outline secondary compact" @click="cancelLogin(p)">Cancel</button>
+              </div>
+              <p x-show="ui[p.id].login.active && ui[p.id].login.openUrl">
+                <small>Open: <a :href="ui[p.id].login.openUrl" target="_blank" rel="noreferrer" x-text="ui[p.id].login.openUrl"></a></small>
+              </p>
+              <img class="qr-img" x-show="ui[p.id].login.active && ui[p.id].login.hasQr" :src="qrURL(p.id, ui[p.id].login.qrText)" alt="Sign-in QR Code">
+
+              <template x-if="ui[p.id].login.phase === 'awaiting_cookie' && ui[p.id].login.webSignIn">
+                <form @submit.prevent="submitCookie(p)">
+                  <p>
+                    <small>
+                      Sign in at <a :href="ui[p.id].login.webSignIn.url" target="_blank" rel="noreferrer" x-text="ui[p.id].login.webSignIn.url"></a>,
+                      then paste the <code>Cookie</code> header for <code x-text="ui[p.id].login.webSignIn.cookiesOf"></code>
+                      (needs: <code x-text="(ui[p.id].login.webSignIn.until || []).join(', ')"></code>):
+                    </small>
+                  </p>
+                  <fieldset role="group">
+                    <input type="text" autocomplete="off" x-model="ui[p.id].cookie.value" placeholder="Paste Cookie header">
+                    <button type="submit" :disabled="ui[p.id].cookie.busy">Submit</button>
+                  </fieldset>
+                  <small class="err-text" x-show="ui[p.id].cookie.error" x-text="ui[p.id].cookie.error"></small>
+                </form>
+              </template>
+            </blockquote>
+          </template>
+
+          <!-- Transient notice / update prompt -->
+          <template x-if="ui[p.id]?.notice">
+            <blockquote class="callout" :class="{ err: ui[p.id].notice.isErr }">
+              <div class="cluster between" x-show="ui[p.id].notice.update">
+                <small>
+                  Update available: <code x-text="ui[p.id].notice.update?.installed || ''"></code> → <code x-text="ui[p.id].notice.update?.latest || ''"></code>
+                </small>
+                <button type="button" class="compact" @click="applyUpdate(p)">Update Now</button>
+              </div>
+              <small x-show="!ui[p.id].notice.update" x-text="ui[p.id].notice.text"></small>
+            </blockquote>
+          </template>
+
+          <!-- Progressive disclosure: settings, permissions & maintenance -->
+          <details class="manage-drawer">
+            <summary>Settings &amp; Management</summary>
+
+            <template x-if="(p.settings || []).length">
+              <form @submit.prevent="saveSettings(p)">
+                <div class="grid">
+                  <template x-for="st in p.settings" :key="st.key">
+                    <label>
+                      <span x-text="st.label || st.key"></span>
+                      <select x-show="st.type === 'boolean'" x-model="ui[p.id].settings[st.key]">
+                        <option value="">Unset</option>
+                        <option value="true">Enabled (true)</option>
+                        <option value="false">Disabled (false)</option>
+                      </select>
+                      <template x-if="st.type === 'select' && (st.options || []).length">
+                        <select x-model="ui[p.id].settings[st.key]">
+                          <template x-for="opt in st.options" :key="opt.value">
+                            <option :value="opt.value" x-text="opt.label"></option>
+                          </template>
+                        </select>
+                      </template>
+                      <input x-show="st.type !== 'boolean' && !(st.type === 'select' && (st.options || []).length)"
+                             :type="st.type === 'password' ? 'password' : 'text'" x-model="ui[p.id].settings[st.key]">
+                      <small x-show="st.help || st.link">
+                        <span x-text="st.help || ''"></span>
+                        <span x-show="st.link"> · <a :href="st.link" target="_blank" rel="noreferrer">Guide</a></span>
+                      </small>
+                    </label>
+                  </template>
+                </div>
+                <button type="submit" class="compact">Save Settings</button>
+              </form>
+            </template>
+
+            <p class="meta-line">
+              <small>
+                ID <code x-text="p.id"></code>
+                · Folder #<span x-text="p.folderId"></span>
+                <span x-show="p.version" x-text="` · v${p.version}`"></span>
+                <span x-show="p.origin" x-text="p.origin ? ` · ${p.origin.repo}@${p.origin.version}` : ''"></span>
+                · Hosts <code x-text="joinOrNone(p.permissions.network)"></code>
+                <span x-show="(p.permissions.process || []).length"> · Process <code x-text="(p.permissions.process || []).join(', ')"></code> (<a href="#" @click.prevent="toggleGrant(p)" x-text="p.granted ? 'Revoke' : 'Allow'"></a>)</span>
+              </small>
+            </p>
+
+            <div class="cluster">
+              <button type="button" class="outline secondary compact" @click="reloadPlugin(p)">Reload</button>
+              <button type="button" class="outline secondary compact" x-show="p.origin" @click="checkUpdate(p)">Check Update</button>
+              <button type="button" class="outline secondary compact" @click="removePlugin(p)">Remove</button>
+            </div>
+          </details>
+        </article>
+      </template>
+    </section>
+
+    <!-- Live request logs view (mounted on demand to keep DOM & watchers zero when on Sources) -->
+    <template x-if="view === 'logs'">
+      <section>
+        <article>
+          <header class="cluster between">
+            <div class="cluster">
+              <strong>Request Logs</strong>
+              <small :class="logs.statusClass" x-text="logs.statusLabel"></small>
+            </div>
+            <div class="cluster">
+              <button type="button" class="outline secondary compact" @click="logs.toggle()" x-text="logs.status === 'live' ? 'Pause' : 'Resume'"></button>
+              <button type="button" class="outline secondary compact" @click="logs.clear()">Clear</button>
+            </div>
+          </header>
+          <div class="grid log-filters">
+            <select x-model="logs.scope" aria-label="Filter scope">
+              <option value="all">All Requests</option>
+              <option value="rest">Subsonic (/rest)</option>
+              <option value="api">Admin (/api)</option>
+            </select>
+            <input type="search" x-model.debounce.150ms="logs.filter" placeholder="Filter path, query, client, or status...">
+          </div>
+          <div class="overflow-auto log-scroll">
+            <table class="striped log-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Method</th>
+                  <th>Status</th>
+                  <th>Client</th>
+                  <th>Request</th>
+                  <th>Size</th>
+                  <th>Duration</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr x-show="!logs.visible.length">
+                  <td colspan="7" class="empty-cell">No matching requests yet.</td>
+                </tr>
+                <template x-for="entry in logs.visible" :key="entry.id">
+                  <tr>
+                    <td x-text="entry.timeText"></td>
+                    <td><code x-text="entry.method"></code></td>
+                    <td :class="entry.statusCls" x-text="entry.status"></td>
+                    <td x-text="entry.client"></td>
+                    <td class="req-cell" x-text="entry.reqText"></td>
+                    <td x-text="entry.sizeText"></td>
+                    <td x-text="entry.durText"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="log-more" x-show="logs.remainingCount > 0">
+            <button type="button" class="outline secondary compact" @click="logs.showMore()"
+                    x-text="`Show more (${logs.remainingCount} more)`"></button>
+          </div>
+        </article>
+      </section>
+    </template>
+
+    <!-- Native Pico modal for plugin installation -->
+    <dialog :open="installOpen" @click.self="closeInstall()">
+      <article>
+        <header>
+          <button aria-label="Close" rel="prev" @click="closeInstall()"></button>
+          <strong>Install MyGo Music Plugin</strong>
+        </header>
+        <form @submit.prevent="stageInstall()">
+          <fieldset role="group">
+            <input type="text" autocomplete="off" x-model.trim="installSource" x-ref="installInput"
+                   placeholder="owner/repo (e.g. hubandad/mygo-music-netease) or local path">
+            <button type="submit" :aria-busy="install.phase === 'staging'" :disabled="installBusy">Fetch</button>
+          </fieldset>
+        </form>
+        <small>
+          Browse plugins at <a href="https://music.egoist.dev/plugins" target="_blank" rel="noreferrer">music.egoist.dev/plugins</a>.
+        </small>
+
+        <blockquote class="callout" aria-busy="true" x-show="install.phase === 'staging'">Fetching and validating plugin...</blockquote>
+        <blockquote class="callout err" x-show="install.phase === 'error'" x-text="install.error"></blockquote>
+
+        <template x-if="(install.phase === 'reviewing' || install.phase === 'installing') && install.staged">
+          <blockquote class="callout">
+            <p>
+              <strong x-text="install.staged.manifest.name"></strong>
+              <code x-text="install.staged.manifest.id"></code>
+              <span x-text="install.staged.version || install.staged.manifest.version || ''"></span>
+              <small x-show="install.staged.replace"> (overwrites existing)</small>
+            </p>
+            <small>
+              Network: <code x-text="joinOrNone(install.staged.manifest.permissions.network)"></code>
+              · Process: <code x-text="joinOrNone(install.staged.manifest.permissions.process)"></code>
+              <span x-show="(install.staged.manifest.permissions.process || []).length"> (requires approval after install)</span>
+            </small>
+          </blockquote>
+        </template>
+
+        <footer x-show="install.phase === 'reviewing' || install.phase === 'installing'">
+          <button type="button" class="secondary" @click="discardInstall()" :disabled="install.phase === 'installing'">Cancel</button>
+          <button type="button" @click="confirmInstall()" :aria-busy="install.phase === 'installing'" :disabled="install.phase === 'installing'"
+                  x-text="install.phase === 'installing' ? 'Installing...' : 'Confirm Install'"></button>
+        </footer>
+      </article>
+    </dialog>
+  </main>
+
+  <footer class="container" id="footer">
+    <small>GoSonic · Subsonic + OpenSubsonic · MyGo Music</small>
+  </footer>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

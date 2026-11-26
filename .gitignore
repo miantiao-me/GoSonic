@@ -1,0 +1,24 @@
+# Binaries and build outputs
+/gosonic
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Runtime data, logs, and local config
+/data/
+/logs/
+*.log
+config.json
+*.local.json
+.env
+.env.*
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

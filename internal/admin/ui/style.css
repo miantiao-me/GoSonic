@@ -1,0 +1,39 @@
+/* Pure layout tweaks on top of Pico CSS v2 — zero hardcoded colors */
+[x-cloak] { display: none !important; }
+:root { --pico-font-size: 93.75%; }
+
+header.container { padding-bottom: 0; }
+header.container nav a[aria-current="page"] { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+footer.container { text-align: center; color: var(--pico-muted-color); padding-top: 0; }
+
+.cluster { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.between { justify-content: space-between; }
+button.compact { width: auto; padding: 0.25rem 0.65rem; font-size: 0.84rem; margin: 0; }
+.switch-label { margin: 0; display: inline-flex; align-items: center; }
+
+.status-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 1.25rem; }
+.empty-state { text-align: center; padding-block: 2.5rem; }
+
+.callout { margin: 0.75rem 0 0; padding: 0.65rem 0.9rem; font-size: 0.9rem; }
+.callout p { margin-bottom: 0.35rem; }
+.callout p:last-child { margin-bottom: 0; }
+.callout.err { border-color: var(--pico-del-color); color: var(--pico-del-color); }
+.callout.ok { border-color: var(--pico-ins-color); color: var(--pico-ins-color); }
+.callout.warn { border-color: var(--pico-mark-background-color); }
+.err-text { color: var(--pico-del-color); }
+.st-ok { color: var(--pico-ins-color); }
+.st-warn { color: var(--pico-del-color); }
+
+.manage-drawer { margin-top: 0.85rem; margin-bottom: 0; }
+.manage-drawer summary { font-size: 0.85rem; color: var(--pico-muted-color); }
+.meta-line { margin: 0.75rem 0; color: var(--pico-muted-color); }
+.qr-img { display: block; margin-top: 0.65rem; width: 176px; height: 176px; border-radius: var(--pico-border-radius); background: #fff; padding: 6px; }
+
+.log-filters { grid-template-columns: 180px 1fr; margin-bottom: 0.75rem; }
+.log-filters select, .log-filters input { margin-bottom: 0; }
+.log-scroll { max-height: 62vh; contain: content; }
+.log-more { text-align: center; margin-top: 0.75rem; }
+.log-table { font-size: 0.82rem; margin-bottom: 0; }
+.log-table th, .log-table td { padding: 0.35rem 0.5rem; white-space: nowrap; }
+.log-table td.req-cell { white-space: normal; word-break: break-all; font-family: var(--pico-font-family-monospace); min-width: 260px; }
+.empty-cell { text-align: center; color: var(--pico-muted-color); padding: 1.5rem 0 !important; }
