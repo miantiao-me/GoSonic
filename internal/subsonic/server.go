@@ -260,13 +260,6 @@ func fanOut[T any](targets []*plugin.ManagedPlugin, fn func(*plugin.ManagedPlugi
 	return results
 }
 
-func singlePluginID(targets []*plugin.ManagedPlugin) string {
-	if len(targets) == 1 {
-		return targets[0].Plugin.Manifest().ID
-	}
-	return ""
-}
-
 // cachedHome deduplicates concurrent Home() bursts from Subsonic client startups
 // (e.g. simultaneous getAlbumList2 + getRandomSongs calls) with a short 30s TTL.
 func (s *Server) cachedHome(mp *plugin.ManagedPlugin) (*music.Browse, error) {

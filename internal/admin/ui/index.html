@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/assets/pico.min.css">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
-<body x-data="gosonic" @keydown.escape.window="closeInstall()">
+<body x-data="gosonic" :class="{ 'has-player': Boolean(player.current) }" @keydown.window="onKeydown($event)">
   <header class="container">
     <nav>
       <ul>
@@ -16,6 +16,7 @@
       </ul>
       <ul>
         <li><a href="#sources" @click.prevent="setView('sources')" :aria-current="view === 'sources' ? 'page' : null">Sources</a></li>
+        <li><a href="#music" @click.prevent="setView('music')" :aria-current="view === 'music' ? 'page' : null">Music</a></li>
         <li><a href="#logs" @click.prevent="setView('logs')" :aria-current="view === 'logs' ? 'page' : null">Logs</a></li>
         <li><button type="button" class="compact" @click="openInstall()">+ Add Plugin</button></li>
       </ul>
@@ -181,6 +182,190 @@
       </template>
     </section>
 
+    <!-- Music browser view (mounted on demand, backed by Subsonic /rest/* API) -->
+    <template x-if="view === 'music'">
+      <section class="music-view">
+        <!-- Empty state when no music folders exist -->
+        <article class="empty-state" x-show="!music.loading && !music.folders.length">
+          <h3>No music folders available</h3>
+          <p>Enable or install a plugin in Sources to browse and play music via Subsonic.</p>
+          <button type="button" @click="setView('sources')">Go to Sources</button>
+        </article>
+
+        <div x-show="music.folders.length">
+          <!-- MusicFolder selector + native Pico role="search" bar -->
+          <div class="grid music-toolbar">
+            <select aria-label="Music folder" @change="music.selectFolder($event.target.value)">
+              <option value="" :selected="!music.folderId">All Folders</option>
+              <template x-for="f in music.folders" :key="f.id">
+                <option :value="String(f.id)" :selected="String(f.id) === String(music.folderId)" x-text="f.name"></option>
+              </template>
+            </select>
+            <form role="search" @submit.prevent="music.submitSearch()">
+              <input type="search" x-model="music.query" placeholder="Search songs, albums, artists..."
+                     @search="!music.query && music.page?.type === 'search' && music.clearSearch()">
+              <button type="submit" :aria-busy="music.loading && music.page?.type === 'search'">Search</button>
+            </form>
+          </div>
+
+          <!-- Context navigation driven by explicit music.navMode (detail | search | tabs) -->
+          <nav class="sub-nav" x-show="music.navMode === 'detail'">
+            <ul>
+              <li><a href="#" class="secondary" @click.prevent="music.back()">← Back</a></li>
+              <li x-show="!music.detailHeader && music.page?.title"><strong x-text="music.page?.title || ''"></strong></li>
+            </ul>
+          </nav>
+
+          <nav class="sub-nav" x-show="music.navMode === 'search'">
+            <ul>
+              <li><a href="#" class="secondary" @click.prevent="music.clearSearch()">← Back</a></li>
+              <li><strong x-text="`Results for &quot;${music.page?.query || ''}&quot;`"></strong></li>
+            </ul>
+          </nav>
+
+          <nav class="sub-nav" x-show="music.navMode === 'tabs'">
+            <ul>
+              <template x-for="tab in music.tabs" :key="tab.id">
+                <li>
+                  <a href="#" :aria-current="music.activeTab === tab.id ? 'page' : null"
+                     @click.prevent="music.selectTab(tab.id)" x-text="tab.label"></a>
+                </li>
+              </template>
+            </ul>
+            <ul x-show="music.page?.type === 'albums'">
+              <li>
+                <select class="compact-select" aria-label="Sort albums" @change="music.setAlbumType($event.target.value)">
+                  <template x-for="t in music.albumTypes" :key="t.id">
+                    <option :value="t.id" :selected="t.id === music.albumType" x-text="t.label"></option>
+                  </template>
+                </select>
+              </li>
+            </ul>
+            <ul x-show="music.page?.type === 'songs'">
+              <li><a href="#" class="secondary" @click.prevent="music.selectTab('songs')">Refresh</a></li>
+              <li x-show="(music.page?.songs || []).length">
+                <button type="button" class="outline secondary compact" @click="player.playAll(music.page.songs)">Play All</button>
+              </li>
+            </ul>
+          </nav>
+
+          <!-- Explicit loading & error states -->
+          <article class="empty-state" aria-busy="true" x-show="music.status === 'loading'">Loading music...</article>
+
+          <blockquote class="callout err" x-show="music.status === 'error'">
+            <div class="cluster between">
+              <span x-text="music.error?.message || ''"></span>
+              <button type="button" class="outline compact" x-show="music.error?.code === 50"
+                      @click="setView('sources')">Open Sources</button>
+            </div>
+          </blockquote>
+
+          <!-- Detail header (Album / Playlist / Artist / Podcast) -->
+          <template x-if="music.status === 'ready' && music.detailHeader">
+            <article class="detail-head">
+              <div class="art detail-art" :class="{ 'art-round': music.detailHeader.round }">
+                <span class="art-fallback" aria-hidden="true">♪</span>
+                <template x-if="music.detailHeader.coverArt">
+                  <img :src="music.coverURL(music.detailHeader.coverArt, 600)" alt="" loading="lazy" @error="$el.style.display='none'">
+                </template>
+              </div>
+              <div class="detail-meta">
+                <h3 x-text="music.detailHeader.title"></h3>
+                <p class="detail-sub" x-show="music.detailHeader.artistName || music.detailHeader.meta">
+                  <a href="#" x-show="music.detailHeader.artistId" @click.prevent="music.openArtist(music.detailHeader.artistId)" x-text="music.detailHeader.artistName"></a><span x-show="music.detailHeader.artistName && !music.detailHeader.artistId" x-text="music.detailHeader.artistName"></span><span x-show="music.detailHeader.artistName && music.detailHeader.meta"> · </span><span x-text="music.detailHeader.meta"></span>
+                </p>
+                <p class="detail-desc" x-show="music.detailHeader.description" x-text="music.detailHeader.description"></p>
+                <div class="cluster">
+                  <button type="button" class="compact" x-show="music.detailHeader.songs.length"
+                          @click="player.playAll(music.detailHeader.songs)">Play All</button>
+                  <button type="button" class="compact"
+                          :class="music.detailHeader.starred ? '' : 'outline secondary'"
+                          x-show="music.detailHeader.canStar"
+                          @click="music.toggleHeaderStar(music.detailHeader)"
+                          x-text="music.detailHeader.starred ? '★ Starred' : '☆ Star'"></button>
+                </div>
+              </div>
+            </article>
+          </template>
+
+          <!-- Unified sections: single card grid + single song card -->
+          <div x-show="music.status === 'ready' && music.page">
+            <template x-for="(sec, sIdx) in music.sections" :key="`${music.page?.type || 'p'}-${sIdx}`">
+              <section class="music-section">
+                <div class="section-head" x-show="sec.title || ((sec.songs || []).length > 1 && !music.detailHeader && music.page?.type !== 'songs')">
+                  <h4 x-show="sec.title" x-text="sec.title"></h4>
+                  <button type="button" class="outline secondary compact"
+                          x-show="(sec.songs || []).length && !music.detailHeader && music.page?.type !== 'songs'"
+                          @click="player.playAll(sec.songs)">Play All</button>
+                </div>
+
+                <div class="media-grid" x-show="(sec.cards || []).length">
+                  <template x-for="(card, cIdx) in (sec.cards || [])" :key="`${card.kind}-${card.id}-${cIdx}`">
+                    <button type="button" class="media-card" :class="{ 'artist-card': card.round }" @click="music.openCard(card)">
+                      <div class="art card-art" :class="{ 'art-round': card.round }">
+                        <span class="art-fallback" aria-hidden="true" x-text="card.fallback"></span>
+                        <template x-if="card.coverArt">
+                          <img :src="music.coverURL(card.coverArt, 300)" alt="" loading="lazy" @error="$el.style.display='none'">
+                        </template>
+                      </div>
+                      <span class="card-title" x-text="card.title"></span>
+                      <small class="card-sub" x-show="card.subtitle" x-text="card.subtitle"></small>
+                    </button>
+                  </template>
+                </div>
+
+                <article class="track-card" x-show="(sec.songs || []).length">
+                  <template x-for="(tr, tIdx) in (sec.songs || [])" :key="`${tr.id}-${tIdx}`">
+                    <div class="track-row"
+                         :class="{ active: player.isCurrent(tr.id) }"
+                         @click="player.playTrack(tr, sec.songs, { toggleIfCurrent: true })">
+                      <span class="track-idx" x-text="player.isCurrent(tr.id) ? (player.playing ? '❚❚' : '▶') : (tIdx + 1)"></span>
+                      <div class="art track-art">
+                        <span class="art-fallback" aria-hidden="true">♪</span>
+                        <template x-if="tr.coverArt">
+                          <img :src="music.coverURL(tr.coverArt, 160)" alt="" loading="lazy" @error="$el.style.display='none'">
+                        </template>
+                      </div>
+                      <div class="track-main">
+                        <div class="track-title" x-text="tr.title || tr.name"></div>
+                        <div class="track-sub"><template x-for="(ar, i) in music.songArtists(tr)" :key="`${ar.id || ar.name}-${i}`"><span class="artist-sep"><a href="#" x-show="ar.id" @click.prevent.stop="music.openArtist(ar.id)" x-text="ar.name"></a><span x-show="!ar.id" x-text="ar.name"></span></span></template></div>
+                      </div>
+                      <div class="track-album">
+                        <a href="#" x-show="tr.albumId && tr.album" @click.prevent.stop="music.openAlbum(tr.albumId)" x-text="tr.album || ''"></a>
+                        <span x-show="!tr.albumId && tr.album" x-text="tr.album || ''"></span>
+                      </div>
+                      <div class="track-actions" @click.stop>
+                        <button type="button" class="icon-btn" title="Play next" aria-label="Play next" @click="player.enqueueNext(tr)">
+                          <svg class="row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                        </button>
+                        <button type="button" class="icon-btn"
+                                :class="{ liked: player.isStarred(tr) }"
+                                :title="player.isStarred(tr) ? 'Unstar' : 'Star'"
+                                :aria-label="player.isStarred(tr) ? 'Unstar' : 'Star'"
+                                @click="player.toggleStar(tr)">
+                          <svg class="row-icon" x-show="!player.isStarred(tr)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                          <svg class="row-icon" x-show="player.isStarred(tr)" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                        </button>
+                      </div>
+                      <small class="track-dur" x-text="music.fmtDur(tr.duration)"></small>
+                    </div>
+                  </template>
+                </article>
+
+                <p class="empty-cell" x-show="!(sec.cards || []).length && !(sec.songs || []).length && sec.empty" x-text="sec.empty"></p>
+              </section>
+            </template>
+
+            <div class="log-more" x-show="music.page?.more">
+              <button type="button" class="outline secondary compact"
+                      :aria-busy="music.loadingMore" :disabled="music.loadingMore"
+                      @click="music.loadMore()">Load More</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </template>
+
     <!-- Live request logs view (mounted on demand to keep DOM & watchers zero when on Sources) -->
     <template x-if="view === 'logs'">
       <section>
@@ -291,6 +476,161 @@
   <footer class="container" id="footer">
     <small>GoSonic · Subsonic + OpenSubsonic · MyGo Music</small>
   </footer>
+
+  <!-- Persistent player shell (native Pico <article> drawer + bottom bar stay mounted across views) -->
+  <div class="player-shell" x-cloak x-show="player.current" @click.outside="player.closePanel()">
+    <article class="player-drawer" x-show="player.panel">
+      <header class="cluster between">
+        <strong x-text="player.panel === 'lyrics' ? 'Lyrics' : `Queue (${player.queue.length})`"></strong>
+        <div class="cluster">
+          <button type="button" class="outline secondary compact" x-show="player.panel === 'queue' && player.queue.length"
+                  @click="player.clearQueue()">Clear</button>
+          <button type="button" class="outline secondary compact" @click="player.closePanel()">Close</button>
+        </div>
+      </header>
+
+      <div class="drawer-body" x-show="player.panel === 'lyrics'">
+        <p class="empty-cell" aria-busy="true" x-show="player.lyrics.loading">Loading lyrics...</p>
+        <p class="empty-cell" x-show="!player.lyrics.loading && !player.lyrics.lines.length">No lyrics available for this track.</p>
+        <div class="lyrics-list" x-show="!player.lyrics.loading && player.lyrics.lines.length">
+          <template x-for="(line, idx) in player.lyrics.lines" :key="`${player.lyrics.trackId}-${idx}`">
+            <div class="lyric-line"
+                 :data-lyric-idx="idx"
+                 :class="{ active: idx === player.activeLyricIndex, clickable: player.lyrics.synced }"
+                 @click="player.lyrics.synced && player.seek(line.atMs / 1000)">
+              <div x-text="line.text"></div>
+              <small class="lyric-trans" x-show="line.translation" x-text="line.translation"></small>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <div class="drawer-body" x-show="player.panel === 'queue'">
+        <p class="empty-cell" x-show="!player.queue.length">Queue is empty.</p>
+        <div class="queue-list" x-show="player.queue.length">
+          <template x-for="(tr, idx) in player.queue" :key="`${tr.id}-${idx}`">
+            <div class="queue-row" :class="{ active: idx === player.index }" @click="player.playAt(idx)">
+              <span class="track-idx" x-text="idx === player.index ? (player.playing ? '❚❚' : '▶') : (idx + 1)"></span>
+              <div class="track-main">
+                <div class="track-title" x-text="tr.title || tr.name"></div>
+                <small class="card-sub" x-text="tr.artist || tr.album || ''"></small>
+              </div>
+              <small class="track-dur" x-text="music.fmtDur(tr.duration)"></small>
+              <button type="button" class="icon-btn" title="Remove from queue" aria-label="Remove from queue" @click.stop="player.removeFromQueue(idx)">
+                <svg class="row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </article>
+
+    <div class="player-bar">
+      <div class="container player-grid">
+        <div class="player-now">
+          <div class="art player-art">
+            <span class="art-fallback" aria-hidden="true">♪</span>
+            <template x-if="player.current?.coverArt">
+              <img :src="player.coverURL(player.current.coverArt, 160)" alt="" @error="$el.style.display='none'">
+            </template>
+          </div>
+          <div class="player-meta">
+            <div class="track-title">
+              <a href="#" x-show="player.current?.albumId" @click.prevent="openFromPlayer('album', player.current?.albumId)" x-text="player.current?.title || player.current?.name || ''"></a>
+              <span x-show="!player.current?.albumId" x-text="player.current?.title || player.current?.name || ''"></span>
+            </div>
+            <small class="card-sub" x-show="!player.error">
+              <a href="#" x-show="player.current?.artistId || player.current?.artists?.[0]?.id"
+                 @click.prevent="openFromPlayer('artist', player.current?.artistId || player.current?.artists?.[0]?.id)"
+                 x-text="player.current?.artist || ''"></a>
+              <span x-show="!(player.current?.artistId || player.current?.artists?.[0]?.id)"
+                    x-text="player.current?.artist || player.current?.album || ''"></span>
+            </small>
+            <small class="err-text player-err" x-show="player.error" :title="player.error" x-text="player.error"></small>
+          </div>
+        </div>
+
+        <div class="player-center">
+          <div class="player-controls">
+            <button type="button" class="icon-btn player-icon-btn" title="Previous" aria-label="Previous" @click="player.prev()">
+              <svg class="ctrl-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/></svg>
+            </button>
+            <button type="button" class="play-btn"
+                    :aria-busy="player.loading"
+                    :title="player.playing ? 'Pause' : 'Play'"
+                    :aria-label="player.playing ? 'Pause' : 'Play'"
+                    @click="player.togglePlay()">
+              <svg class="ctrl-icon play-tri" x-show="!player.loading && !player.playing" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7L8 5z"/></svg>
+              <svg class="ctrl-icon" x-show="!player.loading && player.playing" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/></svg>
+            </button>
+            <button type="button" class="icon-btn player-icon-btn" title="Next" aria-label="Next" @click="player.next(false)">
+              <svg class="ctrl-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/></svg>
+            </button>
+          </div>
+          <div class="player-seek">
+            <span class="time-label" x-text="player.currentTimeText"></span>
+            <input type="range" min="0" step="0.5"
+                   :max="player.displayDuration || 1"
+                   :value="player.displayTime"
+                   :disabled="!player.displayDuration"
+                   aria-label="Seek"
+                   @input="player.onSeekInput($event.target.value)"
+                   @change="player.onSeekCommit($event.target.value)">
+            <span class="time-label" x-text="player.durationText"></span>
+          </div>
+        </div>
+
+        <div class="player-extras">
+          <button type="button" class="icon-btn player-icon-btn"
+                  :class="{ active: player.mode !== 'order' }"
+                  :title="player.modeLabel"
+                  :aria-label="player.modeLabel"
+                  @click="player.cycleMode()">
+            <svg class="ctrl-icon" x-show="player.mode === 'order'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h15m-3-3l3 3-3 3M4 12h11M4 17h11"/></svg>
+            <svg class="ctrl-icon" x-show="player.mode === 'repeat'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <svg class="ctrl-icon" x-show="player.mode === 'one'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>
+            <svg class="ctrl-icon" x-show="player.mode === 'shuffle'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+          </button>
+          <button type="button" class="icon-btn player-icon-btn"
+                  :class="{ liked: player.currentStarred }"
+                  :title="player.currentStarred ? 'Unstar' : 'Star'"
+                  :aria-label="player.currentStarred ? 'Unstar' : 'Star'"
+                  @click="player.toggleStar()">
+            <svg class="ctrl-icon" x-show="!player.currentStarred" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <svg class="ctrl-icon" x-show="player.currentStarred" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </button>
+          <button type="button" class="icon-btn player-icon-btn"
+                  :class="{ active: player.panel === 'lyrics' }"
+                  title="Lyrics"
+                  aria-label="Lyrics"
+                  @click="player.togglePanel('lyrics')">
+            <svg class="ctrl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+          </button>
+          <button type="button" class="icon-btn player-icon-btn queue-btn"
+                  :class="{ active: player.panel === 'queue' }"
+                  :title="`Queue (${player.queue.length})`"
+                  aria-label="Queue"
+                  @click="player.togglePanel('queue')">
+            <svg class="ctrl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h10"/><polygon points="17 12 22 15 17 18" fill="currentColor" stroke="none"/></svg>
+            <span class="queue-badge" x-show="player.queue.length" x-text="player.queue.length"></span>
+          </button>
+          <div class="volume-wrap">
+            <button type="button" class="icon-btn player-icon-btn"
+                    :title="player.muted || player.volume === 0 ? 'Unmute' : 'Mute'"
+                    :aria-label="player.muted || player.volume === 0 ? 'Unmute' : 'Mute'"
+                    @click="player.toggleMute()">
+              <svg class="ctrl-icon" x-show="!player.muted && player.volume > 0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <svg class="ctrl-icon" x-show="player.muted || player.volume === 0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+            <input type="range" min="0" max="1" step="0.05"
+                   :value="player.muted ? 0 : player.volume"
+                   aria-label="Volume"
+                   @input="player.setVolume($event.target.value)">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/assets/app.js"></script>
 </body>
 </html>

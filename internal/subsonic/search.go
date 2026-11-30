@@ -27,20 +27,20 @@ func (s *Server) runSearch(r *http.Request) searchAggregate {
 	targets := s.targetPlugins(r)
 	if query == "" {
 		// Some Subsonic clients send search3?query="" to sync cached library entries.
-		filterPID := singlePluginID(targets)
+		allowed := plugin.IDSet(targets)
 		var agg searchAggregate
 		if artistCount > 0 {
-			for _, e := range slicePage(s.store.ListArtists(filterPID, artistOffset+artistCount), artistOffset, artistCount) {
+			for _, e := range slicePage(s.store.ListArtists(allowed, artistOffset+artistCount), artistOffset, artistCount) {
 				agg.artists = append(agg.artists, s.artistToID3(e.PluginID, e.Artist, 0))
 			}
 		}
 		if albumCount > 0 {
-			for _, e := range slicePage(s.store.ListAlbums(filterPID, albumOffset+albumCount), albumOffset, albumCount) {
+			for _, e := range slicePage(s.store.ListAlbums(allowed, albumOffset+albumCount), albumOffset, albumCount) {
 				agg.albums = append(agg.albums, s.albumToID3(e.PluginID, e.Album, 0, 0))
 			}
 		}
 		if songCount > 0 {
-			for _, e := range slicePage(s.store.ListTracks(filterPID, songOffset+songCount), songOffset, songCount) {
+			for _, e := range slicePage(s.store.ListTracks(allowed, songOffset+songCount), songOffset, songCount) {
 				agg.songs = append(agg.songs, s.trackToChild(e.PluginID, e.Track))
 			}
 		}

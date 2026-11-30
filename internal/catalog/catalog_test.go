@@ -101,3 +101,54 @@ func TestNumericIDDeterminismAndPersistence(t *testing.T) {
 		t.Fatalf("persisted NumericID(%q) = %q, want %q", cid1, got, num1)
 	}
 }
+
+func TestRetainPluginsAndAllowedFilter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	s := Open(path)
+
+	keepTrack := s.PutTrack("enabled-src", music.Track{
+		ID:      "1",
+		Name:    "Keep Song",
+		Artists: []music.Artist{{ID: "a1", Name: "Keep Artist"}},
+		Album:   music.Album{ID: "al1", Name: "Keep Album", ImageURL: "https://img.example.com/keep.jpg"},
+	})
+	dropTrack := s.PutTrack("disabled-src", music.Track{
+		ID:      "2",
+		Name:    "Drop Song",
+		Artists: []music.Artist{{ID: "a2", Name: "Drop Artist"}},
+		Album:   music.Album{ID: "al2", Name: "Drop Album", ImageURL: "https://img.example.com/drop.jpg"},
+	})
+	dropCover := CoverID("disabled-src", "https://img.example.com/drop.jpg")
+	s.PutPlaylist("disabled-src", music.Playlist{ID: "p2", Name: "Drop Playlist"})
+
+	// Listing with an allowed map filters out disabled plugins immediately even before pruning.
+	onlyEnabled := map[string]bool{"enabled-src": true}
+	if tracks := s.ListTracks(onlyEnabled, 10); len(tracks) != 1 || tracks[0].PluginID != "enabled-src" {
+		t.Fatalf("ListTracks filter mismatch: %+v", tracks)
+	}
+	if tracks := s.ListTracks(map[string]bool{}, 10); len(tracks) != 0 {
+		t.Fatalf("expected empty result for empty allowed set, got %d", len(tracks))
+	}
+
+	if removed := s.RetainPlugins(onlyEnabled); removed == 0 {
+		t.Fatal("expected RetainPlugins to remove disabled-src entries")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2 := Open(path)
+	defer s2.Close()
+	if _, ok := s2.GetTrack(keepTrack); !ok {
+		t.Fatal("expected enabled-src track to remain")
+	}
+	if _, ok := s2.GetTrack(dropTrack); ok {
+		t.Fatal("expected disabled-src track to be pruned")
+	}
+	if _, ok := s2.GetCover(dropCover); ok {
+		t.Fatal("expected disabled-src cover to be pruned")
+	}
+	if tracks, albums, artists := s2.Stats(); tracks != 1 || albums != 1 || artists != 1 {
+		t.Fatalf("unexpected stats after RetainPlugins: tracks=%d albums=%d artists=%d", tracks, albums, artists)
+	}
+}

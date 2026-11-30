@@ -14,11 +14,11 @@ import (
 
 func (s *Server) handleGetArtists(r *http.Request, _ config.User) (Subsonic, error) {
 	targets := s.targetPlugins(r)
-	filterPID := singlePluginID(targets)
-	entries := s.store.ListArtists(filterPID, 500)
+	allowed := plugin.IDSet(targets)
+	entries := s.store.ListArtists(allowed, 500)
 	if len(entries) == 0 {
 		s.warmFromHome(targets)
-		entries = s.store.ListArtists(filterPID, 500)
+		entries = s.store.ListArtists(allowed, 500)
 	}
 
 	grouped := map[string][]ArtistID3{}
@@ -185,7 +185,7 @@ func (s *Server) handleGetTopSongs(r *http.Request, _ config.User) (Subsonic, er
 	count := paramInt(r, "count", 50)
 	var songs []Child
 	if artistName != "" {
-		for _, e := range s.store.ListArtists("", 500) {
+		for _, e := range s.store.ListArtists(s.plugins.EnabledIDs(), 500) {
 			if !strings.EqualFold(e.Artist.Name, artistName) {
 				continue
 			}

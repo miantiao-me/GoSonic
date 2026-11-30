@@ -164,6 +164,20 @@ func (m *Manager) Enabled() []*ManagedPlugin {
 	return out
 }
 
+// EnabledIDs returns the set of currently enabled plugin IDs.
+func (m *Manager) EnabledIDs() map[string]bool {
+	return IDSet(m.Enabled())
+}
+
+// IDSet builds a lookup set of plugin IDs from a managed plugin slice.
+func IDSet(list []*ManagedPlugin) map[string]bool {
+	ids := make(map[string]bool, len(list))
+	for _, mp := range list {
+		ids[mp.Plugin.Manifest().ID] = true
+	}
+	return ids
+}
+
 // Get looks up a managed plugin by plugin ID.
 func (m *Manager) Get(id string) (*ManagedPlugin, bool) {
 	m.mu.RLock()

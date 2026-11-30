@@ -1,6 +1,20 @@
 import Alpine from "/assets/alpine.esm.min.js";
 import { api } from "/assets/api.js";
 import { createLogsStore } from "/assets/logs.js";
+import { createMusicStore } from "/assets/music.js";
+import { createPlayerStore } from "/assets/player.js";
+
+function parseViewHash(hash) {
+  if (hash === "#logs") return "logs";
+  if (hash === "#music") return "music";
+  return "sources";
+}
+
+function isEditableTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A" || el.isContentEditable;
+}
 
 function emptyUI() {
   return {
@@ -14,9 +28,10 @@ function emptyUI() {
 
 Alpine.data("gosonic", () => {
   const loginTimers = new Map();
+  let root = null;
 
   return {
-    view: location.hash === "#logs" ? "logs" : "sources", // sources | logs
+    view: parseViewHash(location.hash), // sources | music | logs
     subsonicURL: `${location.origin}/rest`,
     copied: false,
     info: null,
@@ -29,10 +44,18 @@ Alpine.data("gosonic", () => {
     plugins: [],
     ui: {}, // per-plugin ephemeral state keyed by plugin ID
     logs: createLogsStore(),
+    player: createPlayerStore({
+      canFFmpeg: () => Boolean(root?.info?.ffmpegAvailable),
+    }),
+    music: createMusicStore({
+      getPlayer: () => root?.player,
+    }),
 
     async init() {
+      root = this;
       await Promise.all([this.loadInfo(), this.loadPlugins()]);
       if (this.view === "logs") this.logs.connect();
+      else if (this.view === "music") await this.music.ensureReady();
     },
 
     get installBusy() {
@@ -65,12 +88,39 @@ Alpine.data("gosonic", () => {
     // --- Navigation & server info ---
 
     setView(next) {
-      this.view = next === "logs" ? "logs" : "sources";
+      const target = next === "logs" || next === "music" ? next : "sources";
+      this.view = target;
+      const nextHash = `#${target}`;
+      if (location.hash !== nextHash) history.replaceState(null, "", nextHash);
       if (this.view === "logs") {
         if (this.logs.status !== "paused") this.logs.connect();
       } else {
         this.logs.disconnect("disconnected");
       }
+      if (this.view === "music") {
+        this.music.ensureReady();
+      }
+    },
+
+    onKeydown(ev) {
+      if (ev.key === "Escape") {
+        if (this.installOpen) this.closeInstall();
+        else if (this.player.panel) this.player.closePanel();
+        return;
+      }
+      if (ev.code === "Space" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && this.player.current && !this.installOpen) {
+        if (isEditableTarget(ev.target)) return;
+        ev.preventDefault();
+        this.player.togglePlay();
+      }
+    },
+
+    async openFromPlayer(kind, id) {
+      if (!id) return;
+      this.player.closePanel();
+      if (this.view !== "music") this.setView("music");
+      if (kind === "album") await this.music.openAlbum(id);
+      else if (kind === "artist") await this.music.openArtist(id);
     },
 
     async copyEndpoint() {
@@ -91,6 +141,7 @@ Alpine.data("gosonic", () => {
       this.scanning = true;
       try {
         await api.scan();
+        this.music.invalidate();
         await Promise.all([this.loadPlugins(), this.loadInfo()]);
       } finally {
         this.scanning = false;
@@ -186,6 +237,7 @@ Alpine.data("gosonic", () => {
     async toggleEnable(p) {
       try {
         this.syncPlugin(await api.setEnabled(p.id, !p.enabled));
+        this.music.invalidate();
       } catch (err) {
         this.setNotice(p.id, err.message, true);
       }
@@ -239,6 +291,7 @@ Alpine.data("gosonic", () => {
         await api.remove(p.id);
         this.plugins = this.plugins.filter((x) => x.id !== p.id);
         delete this.ui[p.id];
+        this.music.invalidate();
         await this.loadInfo();
       } catch (err) {
         this.setNotice(p.id, err.message, true);

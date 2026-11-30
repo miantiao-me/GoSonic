@@ -597,3 +597,44 @@ func TestMuseAmpCompatibilityWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestSubsonicBasicAuthAccess(t *testing.T) {
+	ts, _, _ := setupTestServer(t)
+
+	doBasic := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.SetBasicAuth("tester", "secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := doBasic("/rest/getMusicFolders?f=json&v=1.16.1&c=GoSonicWeb")
+	defer resp.Body.Close()
+	var foldersWrap JSONWrapper
+	if err := json.NewDecoder(resp.Body).Decode(&foldersWrap); err != nil {
+		t.Fatal(err)
+	}
+	if foldersWrap.Subsonic.Status != "ok" || foldersWrap.Subsonic.MusicFolders == nil || len(foldersWrap.Subsonic.MusicFolders.Folders) != 1 {
+		t.Fatalf("basic auth getMusicFolders failed: %+v", foldersWrap.Subsonic)
+	}
+
+	sResp := doBasic("/rest/search3?query=Song&f=json&v=1.16.1&c=GoSonicWeb")
+	defer sResp.Body.Close()
+	var searchWrap JSONWrapper
+	if err := json.NewDecoder(sResp.Body).Decode(&searchWrap); err != nil {
+		t.Fatal(err)
+	}
+	if searchWrap.Subsonic.Status != "ok" || searchWrap.Subsonic.SearchResult3 == nil || len(searchWrap.Subsonic.SearchResult3.Song) == 0 {
+		t.Fatalf("basic auth search3 failed: %+v", searchWrap.Subsonic)
+	}
+
+	streamResp := doBasic("/rest/stream?id=" + url.QueryEscape(searchWrap.Subsonic.SearchResult3.Song[0].ID) + "&v=1.16.1&c=GoSonicWeb")
+	defer streamResp.Body.Close()
+	if streamResp.StatusCode != http.StatusOK || !strings.HasPrefix(streamResp.Header.Get("Content-Type"), "audio/wav") {
+		t.Fatalf("basic auth stream failed: %d %q", streamResp.StatusCode, streamResp.Header.Get("Content-Type"))
+	}
+}

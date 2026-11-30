@@ -92,24 +92,24 @@ func (s *Store) GetPlaylist(id string) (PlaylistEntry, bool) {
 	return s.playlists.Get(s.resolveLocked(id))
 }
 
-// ListTracks returns most recently used tracks (optionally filtered to pluginID).
-func (s *Store) ListTracks(pluginID string, limit int) []TrackEntry {
+// ListTracks returns most recently used tracks (optionally restricted to allowed plugin IDs).
+func (s *Store) ListTracks(allowed map[string]bool, limit int) []TrackEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return recentValues(s.tracks, limit, func(e TrackEntry) bool { return pluginID == "" || e.PluginID == pluginID })
+	return recentValues(s.tracks, limit, func(e TrackEntry) bool { return allowed == nil || allowed[e.PluginID] })
 }
 
-// ListAlbums returns most recently used albums (optionally filtered to pluginID).
-func (s *Store) ListAlbums(pluginID string, limit int) []AlbumEntry {
+// ListAlbums returns most recently used albums (optionally restricted to allowed plugin IDs).
+func (s *Store) ListAlbums(allowed map[string]bool, limit int) []AlbumEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return recentValues(s.albums, limit, func(e AlbumEntry) bool { return pluginID == "" || e.PluginID == pluginID })
+	return recentValues(s.albums, limit, func(e AlbumEntry) bool { return allowed == nil || allowed[e.PluginID] })
 }
 
-// ListArtists returns cached artists sorted alphabetically by name.
-func (s *Store) ListArtists(pluginID string, limit int) []ArtistEntry {
+// ListArtists returns cached artists sorted alphabetically by name (optionally restricted to allowed plugin IDs).
+func (s *Store) ListArtists(allowed map[string]bool, limit int) []ArtistEntry {
 	s.mu.Lock()
-	out := recentValues(s.artists, 0, func(e ArtistEntry) bool { return pluginID == "" || e.PluginID == pluginID })
+	out := recentValues(s.artists, 0, func(e ArtistEntry) bool { return allowed == nil || allowed[e.PluginID] })
 	s.mu.Unlock()
 	slices.SortFunc(out, func(a, b ArtistEntry) int {
 		return strings.Compare(strings.ToLower(a.Artist.Name), strings.ToLower(b.Artist.Name))

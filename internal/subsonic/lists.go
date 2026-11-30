@@ -90,7 +90,7 @@ func (s *Server) collectAlbumList(r *http.Request) []AlbumID3 {
 		return slicePage(albums, 0, size)
 	}
 	if len(albums) < need {
-		for _, e := range s.store.ListAlbums(singlePluginID(targets), need) {
+		for _, e := range s.store.ListAlbums(plugin.IDSet(targets), need) {
 			add(s.albumToID3(e.PluginID, e.Album, 0, 0))
 		}
 	}
@@ -200,7 +200,7 @@ func (s *Server) collectSampleSongs(targets []*plugin.ManagedPlugin, limit int) 
 		}
 	}
 	if len(out) < limit {
-		for _, e := range s.store.ListTracks(singlePluginID(targets), limit) {
+		for _, e := range s.store.ListTracks(plugin.IDSet(targets), limit) {
 			add(s.trackToChild(e.PluginID, e.Track))
 		}
 	}

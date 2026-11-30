@@ -412,3 +412,34 @@ func dumpLRU[V any](c *simplelru.LRU[string, V]) map[string]V {
 	}
 	return out
 }
+
+// RetainPlugins removes cached tracks, albums, artists, playlists, and covers
+// belonging to plugins not present in allowed, flushing disk state when changed.
+func (s *Store) RetainPlugins(allowed map[string]bool) int {
+	s.mu.Lock()
+	removed := 0
+	removed += pruneLRU(s.tracks, func(v TrackEntry) bool { return allowed[v.PluginID] })
+	removed += pruneLRU(s.albums, func(v AlbumEntry) bool { return allowed[v.PluginID] })
+	removed += pruneLRU(s.artists, func(v ArtistEntry) bool { return allowed[v.PluginID] })
+	removed += pruneLRU(s.playlists, func(v PlaylistEntry) bool { return allowed[v.PluginID] })
+	removed += pruneLRU(s.covers, func(v CoverRef) bool { return allowed[v.PluginID] })
+	if removed > 0 {
+		s.dirty = true
+	}
+	s.mu.Unlock()
+	if removed > 0 {
+		_ = s.Flush()
+	}
+	return removed
+}
+
+func pruneLRU[V any](c *simplelru.LRU[string, V], keep func(V) bool) int {
+	removed := 0
+	for _, k := range c.Keys() {
+		if v, ok := c.Peek(k); ok && !keep(v) {
+			c.Remove(k)
+			removed++
+		}
+	}
+	return removed
+}

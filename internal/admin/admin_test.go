@@ -17,6 +17,7 @@ import (
 
 	"gosonic/internal/catalog"
 	"gosonic/internal/config"
+	"gosonic/internal/music"
 	"gosonic/internal/plugin"
 	"gosonic/internal/reqlog"
 )
@@ -103,7 +104,7 @@ func TestAdminAuthAndPluginAPI(t *testing.T) {
 	if !strings.Contains(html, "https://music.egoist.dev/plugins") {
 		t.Fatalf("expected English plugin directory URL in index.html")
 	}
-	for _, asset := range []string{"/assets/pico.min.css", "/assets/alpine.esm.min.js", "/assets/style.css", "/assets/api.js", "/assets/logs.js", "/assets/app.js"} {
+	for _, asset := range []string{"/assets/pico.min.css", "/assets/alpine.esm.min.js", "/assets/style.css", "/assets/api.js", "/assets/logs.js", "/assets/media.js", "/assets/music.js", "/assets/player.js", "/assets/app.js"} {
 		aResp := doAdmin(http.MethodGet, asset, nil)
 		aResp.Body.Close()
 		if aResp.StatusCode != http.StatusOK {
@@ -142,6 +143,30 @@ func TestAdminAuthAndPluginAPI(t *testing.T) {
 	grantResp.Body.Close()
 	if !mp.Plugin.Granted() {
 		t.Fatal("expected granted=true")
+	}
+
+	// Disabling a plugin and triggering Rescan (/api/scan) must prune its cached catalog entries.
+	cat.PutTrack("sample", music.Track{
+		ID:      "t1",
+		Name:    "Cached Track",
+		Artists: []music.Artist{{ID: "ar1", Name: "Cached Artist"}},
+		Album:   music.Album{ID: "al1", Name: "Cached Album"},
+	})
+	if tracks, _, _ := cat.Stats(); tracks != 1 {
+		t.Fatalf("expected 1 cached track before disable, got %d", tracks)
+	}
+	disResp := doAdmin(http.MethodPost, "/api/plugins/sample/enable", map[string]bool{"enabled": false})
+	disResp.Body.Close()
+	if disResp.StatusCode != http.StatusOK {
+		t.Fatalf("disable failed: %d", disResp.StatusCode)
+	}
+	scanResp := doAdmin(http.MethodPost, "/api/scan", nil)
+	scanResp.Body.Close()
+	if scanResp.StatusCode != http.StatusOK {
+		t.Fatalf("scan failed: %d", scanResp.StatusCode)
+	}
+	if tracks, albums, artists := cat.Stats(); tracks != 0 || albums != 0 || artists != 0 {
+		t.Fatalf("expected disabled plugin catalog cleared after rescan, got tracks=%d albums=%d artists=%d", tracks, albums, artists)
 	}
 
 	delResp := doAdmin(http.MethodDelete, "/api/plugins/sample", nil)

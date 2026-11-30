@@ -109,5 +109,6 @@ func (s *Server) handleGetScanStatus(_ *http.Request, _ config.User) (Subsonic, 
 func (s *Server) handleStartScan(r *http.Request, u config.User) (Subsonic, error) {
 	s.clearHomeCache()
 	_ = s.plugins.Scan()
+	s.store.RetainPlugins(s.plugins.EnabledIDs())
 	return s.handleGetScanStatus(r, u)
 }

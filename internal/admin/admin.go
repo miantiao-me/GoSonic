@@ -168,5 +168,8 @@ func (s *Server) handleScan(c *echo.Context) error {
 	if err := s.plugins.Scan(); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	if s.store != nil {
+		s.store.RetainPlugins(s.plugins.EnabledIDs())
+	}
 	return okJSON(c)
 }

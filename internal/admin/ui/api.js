@@ -1,4 +1,16 @@
-// Thin JSON HTTP client for GoSonic admin endpoints.
+// Thin HTTP clients for GoSonic admin (/api/*) and Subsonic (/rest/*) endpoints.
+
+const enc = encodeURIComponent;
+const SUBSONIC_BASE = { v: "1.16.1", c: "GoSonicWeb" };
+
+async function readJSON(res) {
+  const text = await res.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return {};
+  }
+}
 
 async function request(path, options = {}) {
   const res = await fetch(path, {
@@ -6,18 +18,11 @@ async function request(path, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
-  const text = await res.text();
-  let data = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    // non-JSON fallback
-  }
+  const data = await readJSON(res);
   if (!res.ok) throw new Error(data.error || data.message || `Request failed (HTTP ${res.status})`);
   return data;
 }
 
-const enc = encodeURIComponent;
 const post = (path, body) => request(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
 
 export const api = {
@@ -44,4 +49,53 @@ export const api = {
   cancelLogin: (id) => request(`/api/plugins/${enc(id)}/login`, { method: "DELETE" }),
   logout: (id) => post(`/api/plugins/${enc(id)}/logout`),
   qrURL: (id, stamp) => `/api/plugins/${enc(id)}/login/qr?t=${enc(stamp || Date.now())}`,
+};
+
+function qs(params) {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v === undefined || v === null || v === "") continue;
+    sp.set(k, String(v));
+  }
+  return sp.toString();
+}
+
+async function callSubsonic(endpoint, params = {}) {
+  const res = await fetch(`/rest/${endpoint}?${qs({ ...SUBSONIC_BASE, f: "json", ...params })}`, {
+    credentials: "same-origin",
+  });
+  const data = await readJSON(res);
+  if (!res.ok) throw new Error(`Request failed (HTTP ${res.status})`);
+  const sr = data["subsonic-response"];
+  if (!sr) throw new Error("Invalid Subsonic response");
+  if (sr.status !== "ok") {
+    const err = new Error(sr.error?.message || "Subsonic request failed");
+    err.code = sr.error?.code ?? 0;
+    throw err;
+  }
+  return sr;
+}
+
+export const subsonic = {
+  getMusicFolders: () => callSubsonic("getMusicFolders"),
+  getAlbumList2: (params) => callSubsonic("getAlbumList2", params),
+  getAlbum: (id) => callSubsonic("getAlbum", { id }),
+  getArtists: (params) => callSubsonic("getArtists", params),
+  getArtist: (id) => callSubsonic("getArtist", { id }),
+  getTopSongs: (artist, count = 20) => callSubsonic("getTopSongs", { artist, count }),
+  getRandomSongs: (params) => callSubsonic("getRandomSongs", params),
+  getPlaylists: (params) => callSubsonic("getPlaylists", params),
+  getPlaylist: (id) => callSubsonic("getPlaylist", { id }),
+  getStarred2: (params) => callSubsonic("getStarred2", params),
+  star: (params) => callSubsonic("star", params),
+  unstar: (params) => callSubsonic("unstar", params),
+  search3: (params) => callSubsonic("search3", params),
+  getIndexes: (params) => callSubsonic("getIndexes", params),
+  getMusicDirectory: (id) => callSubsonic("getMusicDirectory", { id }),
+  getPodcasts: ({ id, includeEpisodes = false, musicFolderId } = {}) =>
+    callSubsonic("getPodcasts", { id, includeEpisodes: String(Boolean(includeEpisodes)), musicFolderId }),
+  getLyricsBySongId: (id) => callSubsonic("getLyricsBySongId", { id }),
+  scrobble: (id, submission = true) => callSubsonic("scrobble", { id, submission: String(Boolean(submission)) }),
+  coverArtURL: (id, size = 300) => (id ? `/rest/getCoverArt?${qs({ ...SUBSONIC_BASE, id, size })}` : ""),
+  streamURL: (id, opts = {}) => `/rest/stream?${qs({ ...SUBSONIC_BASE, id, ...opts })}`,
 };
