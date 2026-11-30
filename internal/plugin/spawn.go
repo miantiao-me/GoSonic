@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/MoeForge/moejs"
+
+	"gosonic/internal/netutil"
 )
 
 type program struct {
@@ -57,6 +60,9 @@ func (p *Plugin) spawn(v *vm) native {
 		}
 		cmd := exec.Command(command, cmdArgs...)
 		cmd.Dir = p.dir
+		if env := netutil.ChildProxyEnv(os.Environ()); env != nil {
+			cmd.Env = env
+		}
 		hideConsole(cmd)
 		stderr := &tailWriter{to: logWriter{p.manifest.ID}}
 		cmd.Stderr = stderr

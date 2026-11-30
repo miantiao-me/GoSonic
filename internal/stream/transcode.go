@@ -76,7 +76,7 @@ func (p *Proxy) acquireTranscode(ctx context.Context) (func(), error) {
 
 // openTranscodeInput builds FFmpeg input arguments and returns an optional HTTP body to pipe into stdin.
 // Remote streams are always fetched in Go so sensitive cookies/tokens never appear in OS process arguments.
-func (p *Proxy) openTranscodeInput(ctx context.Context, st *music.Stream, timeOffset int) ([]string, io.ReadCloser, error) {
+func (p *Proxy) openTranscodeInput(ctx context.Context, st *music.Stream, timeOffset int, streamCacheKey string) ([]string, io.ReadCloser, error) {
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	if localPath, isFile := music.PathOf(st.URL); isFile {
 		if timeOffset > 0 {
@@ -92,6 +92,9 @@ func (p *Proxy) openTranscodeInput(ctx context.Context, st *music.Stream, timeOf
 	}
 	resp, err := music.HeadersStay(p.audioClient, upReq.URL.Hostname(), st.Headers).Do(upReq)
 	if err != nil {
+		if isLoopbackURL(st.URL) && ctx.Err() == nil {
+			return nil, nil, errUpstreamExpired{status: err.Error()}
+		}
 		return nil, nil, err
 	}
 	if isExpiredStatus(resp.StatusCode) {
@@ -101,6 +104,9 @@ func (p *Proxy) openTranscodeInput(ctx context.Context, st *music.Stream, timeOf
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()
 		return nil, nil, fmt.Errorf("upstream audio returned %s", resp.Status)
+	}
+	if isLoopbackURL(st.URL) && resp.ContentLength < 0 {
+		p.streams.Delete(streamCacheKey)
 	}
 
 	args = append(args, "-i", "pipe:0")
@@ -123,7 +129,7 @@ func appendAudioCodecArgs(args []string, spec transcodeSpec, maxBitRate int) []s
 	return args
 }
 
-func (p *Proxy) serveTranscoded(w http.ResponseWriter, r *http.Request, st *music.Stream, plan DeliveryPlan) error {
+func (p *Proxy) serveTranscoded(w http.ResponseWriter, r *http.Request, st *music.Stream, plan DeliveryPlan, streamCacheKey string) error {
 	spec := lookupTranscodeSpec(plan.TargetFormat)
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", spec.contentType)
@@ -138,7 +144,7 @@ func (p *Proxy) serveTranscoded(w http.ResponseWriter, r *http.Request, st *musi
 	}
 	defer release()
 
-	args, upstreamBody, err := p.openTranscodeInput(r.Context(), st, plan.TimeOffset)
+	args, upstreamBody, err := p.openTranscodeInput(r.Context(), st, plan.TimeOffset, streamCacheKey)
 	if err != nil {
 		return err
 	}
@@ -201,7 +207,7 @@ func transcodeCacheKey(req AudioRequest, quality string, plan DeliveryPlan, ext 
 // serveTranscodedFile produces a complete seekable audio file (e.g. +faststart M4A for MuseAmp),
 // caching it in a bounded disk LRU with singleflight deduplication so segmented Range probes
 // and seeking reuse the transcoded file immediately without re-downloading or re-encoding.
-func (p *Proxy) serveTranscodedFile(w http.ResponseWriter, r *http.Request, st *music.Stream, plan DeliveryPlan, req AudioRequest, quality string) error {
+func (p *Proxy) serveTranscodedFile(w http.ResponseWriter, r *http.Request, st *music.Stream, plan DeliveryPlan, req AudioRequest, quality, streamCacheKey string) error {
 	spec := lookupTranscodeSpec(plan.TargetFormat)
 	ext := normalizeFormat(plan.TargetFormat)
 	if ext == "" || ext == "raw" {
@@ -220,7 +226,7 @@ func (p *Proxy) serveTranscodedFile(w http.ResponseWriter, r *http.Request, st *
 			}
 			jobCtx, cancel := context.WithTimeout(context.Background(), transcodeJobTimeout)
 			defer cancel()
-			return p.runTranscodeFile(jobCtx, st, spec, plan, cacheKey)
+			return p.runTranscodeFile(jobCtx, st, spec, plan, cacheKey, streamCacheKey)
 		})
 		select {
 		case <-r.Context().Done():
@@ -253,14 +259,14 @@ func (p *Proxy) serveTranscodedFile(w http.ResponseWriter, r *http.Request, st *
 	return nil
 }
 
-func (p *Proxy) runTranscodeFile(ctx context.Context, st *music.Stream, spec transcodeSpec, plan DeliveryPlan, cacheKey string) (string, error) {
+func (p *Proxy) runTranscodeFile(ctx context.Context, st *music.Stream, spec transcodeSpec, plan DeliveryPlan, cacheKey, streamCacheKey string) (string, error) {
 	release, err := p.acquireTranscode(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer release()
 
-	args, upstreamBody, err := p.openTranscodeInput(ctx, st, plan.TimeOffset)
+	args, upstreamBody, err := p.openTranscodeInput(ctx, st, plan.TimeOffset, streamCacheKey)
 	if err != nil {
 		return "", err
 	}

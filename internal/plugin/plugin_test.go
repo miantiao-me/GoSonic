@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +276,50 @@ func TestIsNewerSemver(t *testing.T) {
 		if got := IsNewer(tc.latest, tc.installed); got != tc.want {
 			t.Errorf("IsNewer(%q, %q) = %v, want %v", tc.latest, tc.installed, got, tc.want)
 		}
+	}
+}
+
+func TestSpawnInheritsNormalizedProxyEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+
+	root := t.TempDir()
+	plugDir := filepath.Join(root, "plugins", "spawnplug")
+	writeTestPlugin(t, plugDir, map[string]any{
+		"id":          "spawnplug",
+		"name":        "Spawn",
+		"main":        "index.js",
+		"permissions": map[string]any{"process": []string{"sh"}},
+	}, "index.js", `
+export async function search() {
+  const proc = host.spawn("sh", ["-c", "printf '%s|%s' \"$http_proxy\" \"$no_proxy\""]);
+  proc.closeStdin();
+  const out = await proc.readLine();
+  await proc.wait();
+  return { tracks: [{ id: "env", name: out || "" }], more: false };
+}
+`)
+	mgr, err := NewManager(filepath.Join(root, "plugins"), filepath.Join(root, "pdata"), filepath.Join(root, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	if err := mgr.GrantProcess("spawnplug", true); err != nil {
+		t.Fatal(err)
+	}
+	mp, _ := mgr.Get("spawnplug")
+	res, err := mp.Plugin.Search("", "tracks", 0)
+	if err != nil || len(res.Tracks) != 1 {
+		t.Fatalf("spawn search failed: res=%+v err=%v", res, err)
+	}
+	parts := strings.SplitN(res.Tracks[0].Name, "|", 2)
+	if len(parts) != 2 || parts[0] != "http://127.0.0.1:7890" || !strings.Contains(parts[1], "127.0.0.1") {
+		t.Fatalf("expected normalized lowercase http_proxy and loopback no_proxy, got %q", res.Tracks[0].Name)
 	}
 }

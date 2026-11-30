@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -215,7 +216,10 @@ func (p *Proxy) resolveStream(ctx context.Context, req AudioRequest, quality str
 		if res.Err != nil {
 			return nil, false, res.Err
 		}
-		return res.Val.(*music.Stream), false, nil
+		st := res.Val.(*music.Stream)
+		// Single-use loopback listeners (e.g. ffmpeg -listen 1) only accept one connection,
+		// so a shared waiter must be allowed to refresh if its peer claims the port first.
+		return st, res.Shared && isLoopbackURL(st.URL), nil
 	}
 }
 
@@ -234,13 +238,14 @@ func (p *Proxy) deliver(w http.ResponseWriter, r *http.Request, req AudioRequest
 	if req.Download {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeFilename(req.RawTrackID, plan.TargetFormat)))
 	}
+	cacheKey := streamKey(req.PluginID, req.RawTrackID, quality)
 	switch plan.Mode {
 	case ModeTranscode:
-		return p.serveTranscoded(w, r, st, plan)
+		return p.serveTranscoded(w, r, st, plan, cacheKey)
 	case ModeTranscodeFile:
-		return p.serveTranscodedFile(w, r, st, plan, req, quality)
+		return p.serveTranscodedFile(w, r, st, plan, req, quality, cacheKey)
 	default:
-		return p.serveDirect(w, r, st, plan.SourceFormat)
+		return p.serveDirect(w, r, st, plan.SourceFormat, cacheKey)
 	}
 }
 
@@ -258,7 +263,7 @@ func (p *Proxy) pickQuality(req AudioRequest) string {
 	}
 }
 
-func (p *Proxy) serveDirect(w http.ResponseWriter, r *http.Request, st *music.Stream, srcType string) error {
+func (p *Proxy) serveDirect(w http.ResponseWriter, r *http.Request, st *music.Stream, srcType, cacheKey string) error {
 	if path, ok := music.PathOf(st.URL); ok {
 		f, err := os.Open(path)
 		if err != nil {
@@ -280,12 +285,18 @@ func (p *Proxy) serveDirect(w http.ResponseWriter, r *http.Request, st *music.St
 	}
 	resp, err := p.doUpstreamDirect(r, method, st)
 	if err != nil {
+		if isLoopbackURL(st.URL) && r.Context().Err() == nil {
+			return errUpstreamExpired{status: err.Error()}
+		}
 		return err
 	}
 	if method == http.MethodHead && resp.StatusCode == http.StatusMethodNotAllowed {
 		resp.Body.Close()
 		resp, err = p.doUpstreamDirect(r, http.MethodGet, st)
 		if err != nil {
+			if isLoopbackURL(st.URL) && r.Context().Err() == nil {
+				return errUpstreamExpired{status: err.Error()}
+			}
 			return err
 		}
 	}
@@ -296,6 +307,11 @@ func (p *Proxy) serveDirect(w http.ResponseWriter, r *http.Request, st *music.St
 	}
 	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		return fmt.Errorf("upstream audio returned %s", resp.Status)
+	}
+	// Chunked loopback responses (e.g. plugin-spawned ffmpeg -listen 1) are single-use;
+	// evict immediately so subsequent requests ask the plugin for a fresh listener.
+	if isLoopbackURL(st.URL) && resp.ContentLength < 0 {
+		p.streams.Delete(cacheKey)
 	}
 
 	ct := resp.Header.Get("Content-Type")
@@ -308,7 +324,7 @@ func (p *Proxy) serveDirect(w http.ResponseWriter, r *http.Request, st *music.St
 			w.Header().Set(h, v)
 		}
 	}
-	if w.Header().Get("Accept-Ranges") == "" && resp.StatusCode == http.StatusOK {
+	if w.Header().Get("Accept-Ranges") == "" && resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
 		w.Header().Set("Accept-Ranges", "bytes")
 	}
 	w.WriteHeader(resp.StatusCode)
@@ -333,6 +349,19 @@ func (p *Proxy) doUpstreamDirect(r *http.Request, method string, st *music.Strea
 
 func isExpiredStatus(code int) bool {
 	return code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusGone
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (p *Proxy) newUpstreamRequest(ctx context.Context, method, targetURL string, headers map[string]string) (*http.Request, error) {

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"gosonic/internal/catalog"
+	"gosonic/internal/music"
 	"gosonic/internal/plugin"
 )
 
@@ -331,5 +334,101 @@ export function search() { return { tracks: [{ id: "cnt", name: String(host.stor
 		if got := audioHits.Load(); got != 1 {
 			t.Fatalf("expected 3 segmented Range requests to fetch/transcode upstream once, got %d hits", got)
 		}
+	}
+}
+
+func TestOneShotLoopbackStreamEvictionAndRetry(t *testing.T) {
+	// Spawn two one-shot chunked loopback servers (mimicking ffmpeg -listen 1).
+	startOneShot := func(payload string) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var srv *http.Server
+		srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			// Flush without Content-Length so net/http uses Transfer-Encoding: chunked.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(payload))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			go srv.Close()
+		})}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return "http://" + ln.Addr().String() + "/"
+	}
+
+	// Obtain a dead loopback URL to verify connection-refused cache refresh.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + deadLn.Addr().String() + "/"
+	_ = deadLn.Close()
+
+	url1 := startOneShot("chunk-one")
+	url2 := startOneShot("chunk-two")
+	url3 := startOneShot("chunk-three")
+
+	root := t.TempDir()
+	plugDir := filepath.Join(root, "plugins", "ytmock")
+	if err := os.MkdirAll(plugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(`{"id":"ytmock","name":"YTMock","main":"index.js","permissions":{"network":["*"]}}`), 0o644)
+	js := fmt.Sprintf(`const urls = [%q, %q, %q];
+let i = 0;
+export function stream() {
+  return { url: urls[i++], type: "mp3", bitRate: 192000 };
+}
+`, url1, url2, url3)
+	_ = os.WriteFile(filepath.Join(plugDir, "index.js"), []byte(js), 0o644)
+
+	mgr, err := plugin.NewManager(filepath.Join(root, "plugins"), filepath.Join(root, "pdata"), filepath.Join(root, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	mp, _ := mgr.Get("ytmock")
+	proxy := NewProxy("ffmpeg", "lossless", filepath.Join(root, "cache"), nil)
+
+	// 1. First request consumes chunked loopback stream; Accept-Ranges must NOT be fabricated.
+	rec1 := httptest.NewRecorder()
+	if err := proxy.ServeAudio(rec1, httptest.NewRequest(http.MethodGet, "/rest/stream", nil), AudioRequest{
+		Plugin: mp.Plugin, PluginID: "ytmock", RawTrackID: "vid1",
+	}); err != nil {
+		t.Fatalf("first one-shot stream failed: %v", err)
+	}
+	if rec1.Code != http.StatusOK || rec1.Body.String() != "chunk-one" {
+		t.Fatalf("unexpected first response: code=%d body=%q", rec1.Code, rec1.Body.String())
+	}
+	if ar := rec1.Header().Get("Accept-Ranges"); ar != "" {
+		t.Fatalf("expected no Accept-Ranges on chunked stream, got %q", ar)
+	}
+
+	// 2. Second request must NOT hit the closed first port because chunked loopback entry was evicted.
+	rec2 := httptest.NewRecorder()
+	if err := proxy.ServeAudio(rec2, httptest.NewRequest(http.MethodGet, "/rest/stream", nil), AudioRequest{
+		Plugin: mp.Plugin, PluginID: "ytmock", RawTrackID: "vid1",
+	}); err != nil {
+		t.Fatalf("second one-shot stream failed: %v", err)
+	}
+	if rec2.Body.String() != "chunk-two" {
+		t.Fatalf("expected fresh second listener chunk-two, got %q", rec2.Body.String())
+	}
+
+	// 3. Even if a cached loopback listener died before serving, connection refused refreshes cleanly.
+	key := streamKey("ytmock", "vid1", "lossless")
+	proxy.streams.Put(key, &music.Stream{URL: deadURL, Type: "mp3", BitRate: 192000})
+	rec3 := httptest.NewRecorder()
+	if err := proxy.ServeAudio(rec3, httptest.NewRequest(http.MethodGet, "/rest/stream", nil), AudioRequest{
+		Plugin: mp.Plugin, PluginID: "ytmock", RawTrackID: "vid1",
+	}); err != nil {
+		t.Fatalf("dead loopback refresh failed: %v", err)
+	}
+	if rec3.Body.String() != "chunk-three" {
+		t.Fatalf("expected refreshed chunk-three, got %q", rec3.Body.String())
 	}
 }
